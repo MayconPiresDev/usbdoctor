@@ -5,7 +5,13 @@ use ratatui::{
     style::Style,
     widgets::{Block, Paragraph, Row, Table, TableState},
 };
-use std::{collections::BTreeMap, io, path::Path, process::Command, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+    path::Path,
+    process::Command,
+    time::Duration,
+};
 
 fn s(v: Option<&std::ffi::OsStr>) -> String {
     v.map(|x| x.to_string_lossy().into_owned())
@@ -23,6 +29,29 @@ fn modules_for(alias: &str) -> String {
                 .join(", ")
         })
         .unwrap_or_default()
+}
+
+fn dkms_problems() -> Vec<String> {
+    let run = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap_or_default();
+    let run = run.trim();
+    let out = Command::new("dkms")
+        .arg("status")
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    let (mut all, mut ok) = (BTreeSet::new(), BTreeSet::new());
+    for l in out.lines() {
+        let mut p = l.split(", ");
+        let (Some(m), Some(k)) = (p.next(), p.next()) else {
+            continue;
+        };
+        let m = m.split('/').next().unwrap_or(m).to_string();
+        if k == run && l.contains(": installed") {
+            ok.insert(m.clone());
+        }
+        all.insert(m);
+    }
+    all.difference(&ok).cloned().collect()
 }
 
 fn scan() -> io::Result<Vec<[String; 4]>> {
@@ -102,6 +131,7 @@ fn run(term: &mut DefaultTerminal) -> io::Result<()> {
         .match_subsystem_devtype("usb", "usb_device")?
         .listen()?;
     let mut rows = scan()?;
+    let dkms = dkms_problems();
     let mut state = TableState::default().with_selected(0);
     loop {
         term.draw(|f| {
@@ -117,7 +147,14 @@ fn run(term: &mut DefaultTerminal) -> io::Result<()> {
             )
             .header(Row::new(["ID", "Dispositivo", "Drivers"]))
             .row_highlight_style(Style::new().reversed())
-            .block(Block::bordered().title(" usbdoctor — ↑↓ navega, q sai "));
+            .block(Block::bordered().title(format!(
+                " usbdoctor — ↑↓ navega, q sai{} ",
+                if dkms.is_empty() {
+                    String::new()
+                } else {
+                    format!(" — ⚠ DKMS sem build p/ este kernel: {}", dkms.join(", "))
+                }
+            )));
             f.render_stateful_widget(t, top, &mut state);
 
             let info = state
